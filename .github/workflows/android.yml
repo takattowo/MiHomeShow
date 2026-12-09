@@ -51,6 +51,10 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=$key_path" >> "$GITHUB_ENV"
 
       - name: Build debug and signed release APKs
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon assembleDebug assembleRelease
 
       - name: Upload APKs
