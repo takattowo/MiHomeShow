@@ -2,7 +2,6 @@ package com.takattowo.mihomeshow;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.SuspendDialogInfo;
 import android.os.Binder;
 import android.os.PersistableBundle;
 
@@ -51,7 +50,7 @@ final class SystemHook {
             XposedHelpers.findAndHookMethod("com.android.server.pm.PackageManagerService$IPackageManagerImpl", cl,
                     "setPackagesSuspendedAsUser",
                     String[].class, boolean.class, PersistableBundle.class, PersistableBundle.class,
-                    SuspendDialogInfo.class, int.class, String.class, int.class, int.class,
+                    "android.content.pm.SuspendDialogInfo", int.class, String.class, int.class, int.class,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {

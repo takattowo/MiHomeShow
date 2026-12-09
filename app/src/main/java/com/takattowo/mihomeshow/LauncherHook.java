@@ -2,7 +2,6 @@ package com.takattowo.mihomeshow;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.content.pm.SuspendDialogInfo;
 import android.view.View;
 import android.widget.Toast;
 
@@ -71,7 +70,7 @@ public class LauncherHook implements IXposedHookLoadPackage {
         // SystemHook lets this app unsuspend only. Suspend is not granted.
         try {
             if (pm.isPackageSuspended(pkg)) {
-                pm.setPackagesSuspended(new String[]{pkg}, false, null, null, (SuspendDialogInfo) null);
+                pm.setPackagesSuspended(new String[]{pkg}, false, null, null, (String) null);
                 toast(ctx, "Unsuspended " + label);
             }
         } catch (PackageManager.NameNotFoundException | RuntimeException e) {
@@ -85,7 +84,7 @@ public class LauncherHook implements IXposedHookLoadPackage {
             if (state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
                     || state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER) {
                 pm.setApplicationEnabledSetting(pkg,
-                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL);
+                        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP);
                 toast(ctx, "Enabled " + label);
             }
         } catch (RuntimeException e) {
