@@ -70,7 +70,8 @@ public class LauncherHook implements IXposedHookLoadPackage {
         // SystemHook lets this app unsuspend only. Suspend is not granted.
         try {
             if (pm.isPackageSuspended(pkg)) {
-                pm.setPackagesSuspended(new String[]{pkg}, false, null, null, (String) null);
+                XposedHelpers.callMethod(pm, "setPackagesSuspended",
+                        new String[]{pkg}, false, null, null, "");
                 toast(ctx, "Unsuspended " + label);
             }
         } catch (PackageManager.NameNotFoundException | RuntimeException e) {
