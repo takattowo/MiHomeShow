@@ -2,17 +2,20 @@ package com.takattowo.mihomeshow;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.ResolveInfo;
 import android.os.Binder;
-import android.os.PersistableBundle;
 
 import java.util.Arrays;
+import java.util.List;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-// system_server (scope "android"). Both hooks act only when the caller is the launcher.
+// system_server (scope "android"). Read-only: only widens the launcher's app list.
+// No suspend or unsuspend here. Hail does the unfreeze, see LauncherHook.
 final class SystemHook {
 
     private static final String TAG = "MiHomeShow";
@@ -20,12 +23,10 @@ final class SystemHook {
     private static final long LAUNCHER_LIST_FLAGS = 786432L;     // flags LauncherAppsImpl passes
     private static final long MATCH_DISABLED_COMPONENTS = 0x200L;
 
-    private static final ThreadLocal<Long> savedIdentity = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> widened = new ThreadLocal<>();
 
     static void install(XC_LoadPackage.LoadPackageParam lpp) {
         ClassLoader cl = lpp.classLoader;
-
-        // 1) Launcher app list includes disabled components. Read-only.
         try {
             XposedHelpers.findAndHookMethod("com.android.server.pm.PackageManagerInternalBase", cl,
                     "queryIntentActivities",
@@ -36,42 +37,39 @@ final class SystemHook {
                             long flags = (Long) param.args[2];
                             if (flags == LAUNCHER_LIST_FLAGS && isLauncher((Integer) param.args[3])) {
                                 param.args[2] = flags | MATCH_DISABLED_COMPONENTS;
+                                widened.set(Boolean.TRUE);
                             }
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (widened.get() == null) return;
+                            widened.remove();
+                            logDisabled(param.getResult());
                         }
                     });
             XposedBridge.log(TAG + ": list hook installed");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": list hook failed: " + t);
         }
+    }
 
-        // 2) Launcher may unsuspend, never suspend. Unsuspend runs with system identity
-        //    so the SUSPEND_APPS check in enforceCanSetPackagesSuspendedAsUser passes.
+    // Logs which launcher-list entries are disabled, so a missing app can be traced in LSPosed logs.
+    private static void logDisabled(Object result) {
         try {
-            XposedHelpers.findAndHookMethod("com.android.server.pm.PackageManagerService$IPackageManagerImpl", cl,
-                    "setPackagesSuspendedAsUser",
-                    String[].class, boolean.class, PersistableBundle.class, PersistableBundle.class,
-                    "android.content.pm.SuspendDialogInfo", int.class, String.class, int.class, int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            boolean suspended = (Boolean) param.args[1];
-                            if (!suspended && isLauncher(Binder.getCallingUid())) {
-                                savedIdentity.set(Binder.clearCallingIdentity());
-                            }
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Long token = savedIdentity.get();
-                            if (token != null) {
-                                savedIdentity.remove();
-                                Binder.restoreCallingIdentity(token);
-                            }
-                        }
-                    });
-            XposedBridge.log(TAG + ": unsuspend hook installed");
+            if (!(result instanceof List)) return;
+            int total = 0;
+            StringBuilder disabled = new StringBuilder();
+            for (Object o : (List<?>) result) {
+                if (!(o instanceof ResolveInfo) || ((ResolveInfo) o).activityInfo == null) continue;
+                total++;
+                ApplicationInfo app = ((ResolveInfo) o).activityInfo.applicationInfo;
+                if (app != null && !app.enabled) disabled.append(app.packageName).append(' ');
+            }
+            XposedBridge.log(TAG + ": launcher list total=" + total
+                    + " disabled=[" + disabled.toString().trim() + "]");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": unsuspend hook failed: " + t);
+            XposedBridge.log(TAG + ": list log failed: " + t);
         }
     }
 
