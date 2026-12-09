@@ -10,6 +10,12 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven {
+            url 'https://artifactory.appodeal.com/appodeal-public/'
+            content {
+                includeGroup 'de.robv.android.xposed'
+            }
+        }
     }
 }
 rootProject.name = 'MiHomeShow'
