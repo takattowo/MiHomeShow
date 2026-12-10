@@ -44,11 +44,6 @@ public class LauncherHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpp) {
-        // system_server: LSPosed names the scope "system" or "android" depending on version. Accept either.
-        if ("android".equals(lpp.packageName) || "system".equals(lpp.packageName)) {
-            SystemHook.install(lpp);
-            return;
-        }
         if (!LAUNCHER.equals(lpp.packageName)) return;
         ClassLoader cl = lpp.classLoader;
 
@@ -122,6 +117,26 @@ public class LauncherHook implements IXposedHookLoadPackage {
                     if (!isGoogleInstalled(deviceConfig)) return;
                     XposedBridge.log(TAG + ": minus page -> Google");
                     param.setResult(XposedHelpers.newInstance(googleAssistant, param.args[0], GSA));
+                }
+            });
+
+            // Swipe to the left page also checks com.miui.personalassistant (debloated here). Two gates: SuperDraglayer
+            // builds the swipe controller only if isAssistantSupportOverlay(), and canInterceptTouch swipes only if
+            // Utilities.isPersonalAssistantOn(). Report both on while the Google app is installed.
+            Class<?> appConfig = XposedHelpers.findClass("com.miui.home.launcher.ApplicationConfig", cl);
+            XposedHelpers.findAndHookMethod(appConfig, "isAssistantSupportOverlay", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Boolean original = (Boolean) param.getResult();
+                    if (!original && isGoogleInstalled(deviceConfig)) param.setResult(true);
+                }
+            });
+            Class<?> utilities = XposedHelpers.findClass("com.miui.home.launcher.common.Utilities", cl);
+            XposedHelpers.findAndHookMethod(utilities, "isPersonalAssistantOn", Context.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Boolean original = (Boolean) param.getResult();
+                    if (!original && isGoogleInstalled(deviceConfig)) param.setResult(true);
                 }
             });
         }
