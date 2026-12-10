@@ -26,6 +26,9 @@ public class LauncherHook implements IXposedHookLoadPackage {
     private static final String HAIL_UNFREEZE = "com.aistra.hail.action.UNFREEZE";
     private static final String EXTRA_PACKAGE = "package";
 
+    // Google app. Its feed is the Google left (minus) page.
+    private static final String GSA = "com.google.android.googlequicksearchbox";
+
     // PackageManager.MATCH_DISABLED_COMPONENTS (hidden API, not in public SDK stubs).
     private static final int MATCH_DISABLED_COMPONENTS = 0x200;
 
@@ -41,7 +44,8 @@ public class LauncherHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpp) {
-        if ("android".equals(lpp.packageName)) {
+        // system_server: LSPosed names the scope "system" or "android" depending on version. Accept either.
+        if ("android".equals(lpp.packageName) || "system".equals(lpp.packageName)) {
             SystemHook.install(lpp);
             return;
         }
@@ -82,15 +86,50 @@ public class LauncherHook implements IXposedHookLoadPackage {
                     return;                                 // no Hail: original launch runs now
                 }
                 param.setResult(null);                      // skip the original for now
-                launchWhenReady(param, ctx, pkg, suspended, disabled, SystemClock.uptimeMillis());
+                launchWhenReady(param, ctx, pkg, SystemClock.uptimeMillis());
             }
         });
+
+        // 3) Launcher treats a disabled app as removed: it drops the home-screen icon at load
+        //    (LoaderTask.loadShortcut) and flags the drawer entry (AllAppsList.onAppRemoved).
+        //    Report "not disabled" so both keep it. Read-only: the launcher still never suspends or disables.
+        Class<?> utils = XposedHelpers.findClass("com.miui.launcher.utils.LauncherUtils", cl);
+        XposedHelpers.findAndHookMethod(utils, "isPackageDisableAsUser", Context.class, String.class, int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        param.setResult(false);
+                    }
+                });
+
+        // 4) Left (minus) page. On a non-international build, LauncherAssistantCompat.newInstance always builds the
+        //    MIUI page and never reads isUseGoogleMinusScreen(). Build the Google page while the Google app is
+        //    installed. isUseMiuiMinusScreen() reads isUseGoogleMinusScreen(), so report that true too.
+        if (!isInternationalBuild(cl)) {
+            Class<?> deviceConfig = XposedHelpers.findClass("com.miui.home.launcher.DeviceConfig", cl);
+            XposedHelpers.findAndHookMethod(deviceConfig, "isUseGoogleMinusScreen", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Boolean original = (Boolean) param.getResult();
+                    if (!original && isGoogleInstalled(deviceConfig)) param.setResult(true);
+                }
+            });
+            Class<?> assistant = XposedHelpers.findClass("com.miui.home.launcher.LauncherAssistantCompat", cl);
+            Class<?> googleAssistant = XposedHelpers.findClass("com.miui.home.launcher.LauncherAssistantCompatGoogle", cl);
+            XposedHelpers.findAndHookMethod(assistant, "newInstance", launcher, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!isGoogleInstalled(deviceConfig)) return;
+                    XposedBridge.log(TAG + ": minus page -> Google");
+                    param.setResult(XposedHelpers.newInstance(googleAssistant, param.args[0], GSA));
+                }
+            });
+        }
     }
 
     // Non-blocking. Retries on the main thread until Hail clears the app, then runs the original launch once.
     private static void launchWhenReady(final XC_MethodHook.MethodHookParam param, final Context ctx,
-                                        final String pkg, final boolean wasSuspended, final boolean wasDisabled,
-                                        final long startMs) {
+                                        final String pkg, final long startMs) {
         final Handler handler = new Handler(Looper.getMainLooper());
         handler.postDelayed(new Runnable() {
             private boolean enableTried;
@@ -108,7 +147,7 @@ public class LauncherHook implements IXposedHookLoadPackage {
                     handler.postDelayed(this, POLL_MS);
                     return;
                 }
-                report(ctx, pm, pkg, wasSuspended, wasDisabled);
+                report(ctx, pm, pkg);
                 try {
                     XposedBridge.invokeOriginalMethod(param.method, param.thisObject, param.args);
                 } catch (Throwable t) {
@@ -128,13 +167,24 @@ public class LauncherHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void report(Context ctx, PackageManager pm, String pkg, boolean wasSuspended, boolean wasDisabled) {
-        String label = labelOf(pm, pkg);
-        if (wasSuspended) {
-            toast(ctx, isSuspended(pm, pkg) ? "Still suspended: " + label : "Unsuspended " + label);
-        }
-        if (wasDisabled) {
-            toast(ctx, isDisabled(pm, pkg) ? "Still disabled: " + label : "Enabled " + label);
+    // Hail already toasts a successful unfreeze. Only a still-blocked app gets a toast here.
+    private static void report(Context ctx, PackageManager pm, String pkg) {
+        if (isSuspended(pm, pkg)) toast(ctx, "Still suspended: " + labelOf(pm, pkg));
+        if (isDisabled(pm, pkg)) toast(ctx, "Still disabled: " + labelOf(pm, pkg));
+    }
+
+    // Launcher's own check (DeviceConfig.isGoogleAppInstalled).
+    private static boolean isGoogleInstalled(Class<?> deviceConfig) {
+        return (Boolean) XposedHelpers.callStaticMethod(deviceConfig, "isGoogleAppInstalled");
+    }
+
+    // miui.os.Build.IS_INTERNATIONAL_BUILD. False on Chinese ROM.
+    private static boolean isInternationalBuild(ClassLoader cl) {
+        try {
+            return XposedHelpers.getStaticBooleanField(XposedHelpers.findClass("miui.os.Build", cl),
+                    "IS_INTERNATIONAL_BUILD");
+        } catch (Throwable t) {
+            return true;   // unknown: leave the ROM's own choice alone
         }
     }
 

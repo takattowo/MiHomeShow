@@ -14,7 +14,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-// system_server (scope "android"). Read-only: only widens the launcher's app list.
+// system_server. Read-only: only widens the launcher's app list.
 // No suspend or unsuspend here. Hail does the unfreeze, see LauncherHook.
 final class SystemHook {
 
@@ -24,8 +24,10 @@ final class SystemHook {
     private static final long MATCH_DISABLED_COMPONENTS = 0x200L;
 
     private static final ThreadLocal<Boolean> widened = new ThreadLocal<>();
+    private static boolean installed;
 
     static void install(XC_LoadPackage.LoadPackageParam lpp) {
+        if (installed) return;                  // "android" and "system" may both be in scope
         ClassLoader cl = lpp.classLoader;
         try {
             XposedHelpers.findAndHookMethod("com.android.server.pm.PackageManagerInternalBase", cl,
@@ -48,7 +50,8 @@ final class SystemHook {
                             logDisabled(param.getResult());
                         }
                     });
-            XposedBridge.log(TAG + ": list hook installed");
+            installed = true;
+            XposedBridge.log(TAG + ": list hook installed via " + lpp.packageName);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": list hook failed: " + t);
         }
