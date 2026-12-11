@@ -5,10 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -146,66 +142,108 @@ public class LauncherHook implements IXposedHookLoadPackage {
             });
         }
 
-        // 4) Snowflake badge on frozen (suspended or disabled) icons: home, dock, folders, drawer.
-        installFrozenBadge(cl, item);
+        // 4) Snowflake before the name of frozen (suspended or disabled) apps: home, dock, folders, drawer.
+        installFrozenLabel(cl);
     }
 
-    // ItemIcon is the base view of every app icon. Its dispatchDraw draws the icon, then the message badge.
-    // Our badge goes on top, bottom-right of the icon image. Draw-only: taps and state are untouched.
-    private static void installFrozenBadge(ClassLoader cl, final Class<?> itemInfo) {
-        try {
-            Class<?> itemIcon = XposedHelpers.findClass("com.miui.home.ItemIcon", cl);
-            XposedHelpers.findAndHookMethod(itemIcon, "dispatchDraw", Canvas.class, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    View v = (View) param.thisObject;
-                    Object tag = v.getTag();
-                    if (tag == null || !itemInfo.isInstance(tag)) return;
-                    String pkg = (String) XposedHelpers.callMethod(tag, "getPackageName");
-                    if (pkg == null) return;
+    // Display only: the title view text gets a prefix, the app's stored title is untouched.
+    // setTitle adds or strips it; setTag re-applies it once the icon knows its app; a freeze or unfreeze
+    // broadcast re-applies it on every icon seen so far.
+    private static void installFrozenLabel(ClassLoader cl) {
+        XC_MethodHook onTitle = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                View v = (View) param.thisObject;
+                CharSequence t = (CharSequence) param.args[0];
+                if (t == null) return;
+                String plain = stripFrozen(t.toString());
+                String pkg = packageOf(v);
+                if (pkg != null) {
+                    labelledIcons.add(v);
                     registerFrozenReceiver(v.getContext().getApplicationContext());
-                    drawnIcons.add(v);
-                    int flags = XposedHelpers.getIntField(tag, "runtimeStatusFlags");
-                    if ((flags & FLAG_SUSPENDED) == 0 && !disabledCached(v.getContext(), pkg)) return;
-                    Rect r = BADGE_RECT;
-                    XposedHelpers.callMethod(v, "getIconBounds", r);
-                    if (r.width() <= 0) return;
-                    drawSnowflakeBadge((Canvas) param.args[0], r);
                 }
-            });
+                param.args[0] = pkg != null && isFrozenCached(v.getContext(), pkg) ? FROZEN_PREFIX + plain : plain;
+            }
+        };
+        XC_MethodHook onTag = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                refreshTitle((View) param.thisObject);
+            }
+        };
+        for (String name : new String[]{"com.miui.home.ItemIcon", "com.miui.home.launcher.ShortcutIcon"}) {
+            try {
+                Class<?> cls = XposedHelpers.findClass(name, cl);
+                XposedHelpers.findAndHookMethod(cls, "setTitle", CharSequence.class, onTitle);
+                XposedBridge.log(TAG + ": label hook on " + name);
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": label hook failed on " + name + ": " + t);
+            }
+        }
+        try {
+            XposedHelpers.findAndHookMethod("com.miui.home.ItemIcon", cl, "setTag", Object.class, onTag);
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": badge hook failed: " + t);
+            XposedBridge.log(TAG + ": label tag hook failed: " + t);
         }
     }
 
-    private static final int FLAG_SUSPENDED = 4;   // runtimeStatusFlags bit, set by updateRuntimeFlagsForActivityTarget
-    private static final int BADGE_BLUE = 0xFF378ADD;
-    private static final Map<String, Boolean> disabledCache = new ConcurrentHashMap<>();
-    private static final Set<View> drawnIcons = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final String FROZEN_PREFIX = "❄︎ ";   // snowflake, text style
+    private static final Map<String, Boolean> frozenCache = new ConcurrentHashMap<>();
+    private static final Set<View> labelledIcons = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static boolean receiverRegistered;
-    private static final Rect BADGE_RECT = new Rect();                          // main thread only
-    private static final Paint BADGE_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);  // main thread only
+    private static boolean loggedFrozenLabel;
 
-    // The launcher has no disabled flag, so ask PackageManager once per package; cleared on package changes.
-    private static boolean disabledCached(Context ctx, String pkg) {
-        Boolean d = disabledCache.get(pkg);
-        if (d == null) {
-            d = isDisabled(ctx.getPackageManager(), pkg);
-            disabledCache.put(pkg, d);
-        }
-        return d;
+    private static String stripFrozen(String s) {
+        return s.startsWith(FROZEN_PREFIX) ? s.substring(FROZEN_PREFIX.length()) : s;
     }
 
-    // Main thread (draw). On a freeze or unfreeze: forget cached state, redraw icons we have drawn.
+    // Package of the app behind an icon view, or null (folders, widgets).
+    private static String packageOf(View v) {
+        Object tag = v.getTag();
+        if (tag == null) return null;
+        try {
+            return (String) XposedHelpers.callMethod(tag, "getPackageName");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // Re-run setTitle with the current text; the setTitle hook decides the prefix.
+    private static void refreshTitle(View v) {
+        try {
+            Object titleView = XposedHelpers.callMethod(v, "getTitleView");
+            if (!(titleView instanceof android.widget.TextView)) return;
+            CharSequence t = ((android.widget.TextView) titleView).getText();
+            if (t != null) XposedHelpers.callMethod(v, "setTitle", t);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // Asked once per package, then cached until a package or suspend broadcast clears it.
+    private static boolean isFrozenCached(Context ctx, String pkg) {
+        Boolean f = frozenCache.get(pkg);
+        if (f == null) {
+            PackageManager pm = ctx.getPackageManager();
+            f = isSuspended(pm, pkg) || isDisabled(pm, pkg);
+            frozenCache.put(pkg, f);
+            if (f && !loggedFrozenLabel) {
+                loggedFrozenLabel = true;
+                XposedBridge.log(TAG + ": frozen label on " + pkg);
+            }
+        }
+        return f;
+    }
+
+    // Main thread. On a freeze or unfreeze: forget cached state, re-label icons seen so far.
     private static void registerFrozenReceiver(Context app) {
         if (receiverRegistered) return;
         receiverRegistered = true;
         BroadcastReceiver r = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
-                disabledCache.clear();
-                for (View v : new ArrayList<>(drawnIcons)) {
-                    if (v != null) v.invalidate();
+                frozenCache.clear();
+                for (View v : new ArrayList<>(labelledIcons)) {
+                    if (v != null) refreshTitle(v);
                 }
             }
         };
@@ -221,38 +259,7 @@ public class LauncherHook implements IXposedHookLoadPackage {
             app.registerReceiver(r, pkgFilter, Context.RECEIVER_EXPORTED);
             app.registerReceiver(r, suspendFilter, Context.RECEIVER_EXPORTED);
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": badge receiver failed: " + t);
-        }
-    }
-
-    // Blue circle with a white ring and a white six-spoke snowflake, centred near the icon's bottom-right corner.
-    private static void drawSnowflakeBadge(Canvas c, Rect icon) {
-        float rad = icon.width() * 0.18f;
-        float cx = icon.right - rad * 0.55f;
-        float cy = icon.bottom - rad * 0.55f;
-
-        Paint p = BADGE_PAINT;
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(Color.WHITE);
-        c.drawCircle(cx, cy, rad, p);
-        p.setColor(BADGE_BLUE);
-        c.drawCircle(cx, cy, rad * 0.86f, p);
-
-        p.setColor(Color.WHITE);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(rad * 0.13f);
-        float arm = rad * 0.58f;
-        float branch = arm * 0.32f;
-        for (int k = 0; k < 6; k++) {
-            double a = Math.PI / 3 * k;
-            c.drawLine(cx, cy, cx + (float) (Math.cos(a) * arm), cy + (float) (Math.sin(a) * arm), p);
-            float bx = cx + (float) (Math.cos(a) * arm * 0.6f);
-            float by = cy + (float) (Math.sin(a) * arm * 0.6f);
-            for (int s = -1; s <= 1; s += 2) {
-                double b = a + s * Math.PI / 4;
-                c.drawLine(bx, by, bx + (float) (Math.cos(b) * branch), by + (float) (Math.sin(b) * branch), p);
-            }
+            XposedBridge.log(TAG + ": label receiver failed: " + t);
         }
     }
 
