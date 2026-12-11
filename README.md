@@ -1,3 +1,3 @@
 Xiaomi launcher module (com.miui.home, HyperOS 3).
 
-Basically it hooks framework and laucher to make disabled app visible on launcher, and let you open disabled/suspended app directly. 6.x version only as thats the version on my phone. If you need it works on hyper 4 or older, extract framework.jar and service.jar and check if the namings are still the same.
+Basically it hooks the launcher so suspended apps look normal (with a snowflake before the name), and let you open suspended app directly. Disabled app support was removed, see notes/disabled-mode. 6.x version only as thats the version on my phone. If you need it works on hyper 4 or older, extract framework.jar and service.jar and check if the namings are still the same.
