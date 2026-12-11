@@ -1,8 +1,10 @@
 package com.takattowo.mihomeshow;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.os.Binder;
 
@@ -20,8 +22,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 // system_server (scope "android"). The framework leaves disabled components out of the launcher's
 // ACTION_MAIN + CATEGORY_LAUNCHER query, so disabled apps never reach the launcher. Before the query:
 // add MATCH_DISABLED_COMPONENTS, only when the caller is the launcher. After it: drop components that
-// are off by manifest default in enabled apps (aliases). Those were the extra icons. Nothing is
-// suspended, enabled or disabled here.
+// are off by themselves (runtime component setting, else manifest default), so only the app-level
+// disable is bypassed. Nothing is suspended, enabled or disabled here.
 final class SystemHook {
 
     private static final String TAG = "MiHomeShow";
@@ -39,6 +41,8 @@ final class SystemHook {
     private static final ConcurrentHashMap<Integer, Boolean> uidIsLauncher = new ConcurrentHashMap<>();
     private static volatile boolean loggedQuery;
     private static volatile boolean loggedDrop;
+    private static volatile boolean loggedStateError;
+    private static final int PER_USER_RANGE = 100000;   // UserHandle.PER_USER_RANGE
 
     static void install(XC_LoadPackage.LoadPackageParam lpp) {
         ClassLoader cl = lpp.classLoader;
@@ -135,10 +139,33 @@ final class SystemHook {
         param.setResult(kept);
     }
 
-    // Keep a component that is on by default, or any component of an app that is disabled.
+    // Keep a component only if it is on by itself, app-level state ignored: a runtime setting
+    // (setComponentEnabledSetting: icon changers, "hide icon" in modules) wins, else the manifest default.
+    // A disabled app then shows the same icons it shows when enabled.
     private static boolean keep(ResolveInfo ri) {
         ActivityInfo ai = ri.activityInfo;
-        return ai == null || ai.enabled || ai.applicationInfo == null || !ai.applicationInfo.enabled;
+        if (ai == null || ai.applicationInfo == null) return true;
+        try {
+            Object ipm = XposedHelpers.callStaticMethod(Class.forName("android.app.ActivityThread"), "getPackageManager");
+            int userId = ai.applicationInfo.uid / PER_USER_RANGE;
+            long token = Binder.clearCallingIdentity();
+            int state;
+            try {
+                state = (Integer) XposedHelpers.callMethod(ipm, "getComponentEnabledSetting",
+                        new ComponentName(ai.packageName, ai.name), userId);
+            } finally {
+                Binder.restoreCallingIdentity(token);
+            }
+            if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return true;
+            if (state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) return false;
+            return ai.enabled;
+        } catch (Throwable t) {
+            if (!loggedStateError) {
+                loggedStateError = true;
+                XposedBridge.log(TAG + ": component state lookup failed: " + t);
+            }
+            return ai.enabled || !ai.applicationInfo.enabled;   // previous rule
+        }
     }
 
     // uid -> package names, cached. Identity is cleared so the lookup is not limited by the caller's visibility.
