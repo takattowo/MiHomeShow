@@ -1,13 +1,26 @@
 package com.takattowo.mihomeshow;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -131,6 +144,115 @@ public class LauncherHook implements IXposedHookLoadPackage {
                     if (!original && isGoogleInstalled(deviceConfig)) param.setResult(true);
                 }
             });
+        }
+
+        // 4) Snowflake badge on frozen (suspended or disabled) icons: home, dock, folders, drawer.
+        installFrozenBadge(cl, item);
+    }
+
+    // ItemIcon is the base view of every app icon. Its dispatchDraw draws the icon, then the message badge.
+    // Our badge goes on top, bottom-right of the icon image. Draw-only: taps and state are untouched.
+    private static void installFrozenBadge(ClassLoader cl, final Class<?> itemInfo) {
+        try {
+            Class<?> itemIcon = XposedHelpers.findClass("com.miui.home.ItemIcon", cl);
+            XposedHelpers.findAndHookMethod(itemIcon, "dispatchDraw", Canvas.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    View v = (View) param.thisObject;
+                    Object tag = v.getTag();
+                    if (tag == null || !itemInfo.isInstance(tag)) return;
+                    String pkg = (String) XposedHelpers.callMethod(tag, "getPackageName");
+                    if (pkg == null) return;
+                    registerFrozenReceiver(v.getContext().getApplicationContext());
+                    drawnIcons.add(v);
+                    int flags = XposedHelpers.getIntField(tag, "runtimeStatusFlags");
+                    if ((flags & FLAG_SUSPENDED) == 0 && !disabledCached(v.getContext(), pkg)) return;
+                    Rect r = BADGE_RECT;
+                    XposedHelpers.callMethod(v, "getIconBounds", r);
+                    if (r.width() <= 0) return;
+                    drawSnowflakeBadge((Canvas) param.args[0], r);
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": badge hook failed: " + t);
+        }
+    }
+
+    private static final int FLAG_SUSPENDED = 4;   // runtimeStatusFlags bit, set by updateRuntimeFlagsForActivityTarget
+    private static final int BADGE_BLUE = 0xFF378ADD;
+    private static final Map<String, Boolean> disabledCache = new ConcurrentHashMap<>();
+    private static final Set<View> drawnIcons = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static boolean receiverRegistered;
+    private static final Rect BADGE_RECT = new Rect();                          // main thread only
+    private static final Paint BADGE_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);  // main thread only
+
+    // The launcher has no disabled flag, so ask PackageManager once per package; cleared on package changes.
+    private static boolean disabledCached(Context ctx, String pkg) {
+        Boolean d = disabledCache.get(pkg);
+        if (d == null) {
+            d = isDisabled(ctx.getPackageManager(), pkg);
+            disabledCache.put(pkg, d);
+        }
+        return d;
+    }
+
+    // Main thread (draw). On a freeze or unfreeze: forget cached state, redraw icons we have drawn.
+    private static void registerFrozenReceiver(Context app) {
+        if (receiverRegistered) return;
+        receiverRegistered = true;
+        BroadcastReceiver r = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                disabledCache.clear();
+                for (View v : new ArrayList<>(drawnIcons)) {
+                    if (v != null) v.invalidate();
+                }
+            }
+        };
+        IntentFilter pkgFilter = new IntentFilter();
+        pkgFilter.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        pkgFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
+        pkgFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        pkgFilter.addDataScheme("package");
+        IntentFilter suspendFilter = new IntentFilter();
+        suspendFilter.addAction(Intent.ACTION_PACKAGES_SUSPENDED);
+        suspendFilter.addAction(Intent.ACTION_PACKAGES_UNSUSPENDED);
+        try {
+            app.registerReceiver(r, pkgFilter, Context.RECEIVER_EXPORTED);
+            app.registerReceiver(r, suspendFilter, Context.RECEIVER_EXPORTED);
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": badge receiver failed: " + t);
+        }
+    }
+
+    // Blue circle with a white ring and a white six-spoke snowflake, centred near the icon's bottom-right corner.
+    private static void drawSnowflakeBadge(Canvas c, Rect icon) {
+        float rad = icon.width() * 0.18f;
+        float cx = icon.right - rad * 0.55f;
+        float cy = icon.bottom - rad * 0.55f;
+
+        Paint p = BADGE_PAINT;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.WHITE);
+        c.drawCircle(cx, cy, rad, p);
+        p.setColor(BADGE_BLUE);
+        c.drawCircle(cx, cy, rad * 0.86f, p);
+
+        p.setColor(Color.WHITE);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(rad * 0.13f);
+        float arm = rad * 0.58f;
+        float branch = arm * 0.32f;
+        for (int k = 0; k < 6; k++) {
+            double a = Math.PI / 3 * k;
+            c.drawLine(cx, cy, cx + (float) (Math.cos(a) * arm), cy + (float) (Math.sin(a) * arm), p);
+            float bx = cx + (float) (Math.cos(a) * arm * 0.6f);
+            float by = cy + (float) (Math.sin(a) * arm * 0.6f);
+            for (int s = -1; s <= 1; s += 2) {
+                double b = a + s * Math.PI / 4;
+                c.drawLine(bx, by, bx + (float) (Math.cos(b) * branch), by + (float) (Math.sin(b) * branch), p);
+            }
         }
     }
 
