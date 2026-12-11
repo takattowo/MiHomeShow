@@ -44,6 +44,10 @@ public class LauncherHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpp) {
+        if ("android".equals(lpp.packageName)) {   // system_server (scope "android")
+            SystemHook.install(lpp);
+            return;
+        }
         if (!LAUNCHER.equals(lpp.packageName)) return;
         ClassLoader cl = lpp.classLoader;
 
@@ -85,19 +89,7 @@ public class LauncherHook implements IXposedHookLoadPackage {
             }
         });
 
-        // 3) Launcher treats a disabled app as removed: it drops the home-screen icon at load
-        //    (LoaderTask.loadShortcut) and flags the drawer entry (AllAppsList.onAppRemoved).
-        //    Report "not disabled" so both keep it. Read-only: the launcher still never suspends or disables.
-        Class<?> utils = XposedHelpers.findClass("com.miui.launcher.utils.LauncherUtils", cl);
-        XposedHelpers.findAndHookMethod(utils, "isPackageDisableAsUser", Context.class, String.class, int.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        param.setResult(false);
-                    }
-                });
-
-        // 4) Left (minus) page. On a non-international build, LauncherAssistantCompat.newInstance always builds the
+        // 3) Left (minus) page. On a non-international build, LauncherAssistantCompat.newInstance always builds the
         //    MIUI page and never reads isUseGoogleMinusScreen(). Build the Google page while the Google app is
         //    installed. isUseMiuiMinusScreen() reads isUseGoogleMinusScreen(), so report that true too.
         if (!isInternationalBuild(cl)) {
