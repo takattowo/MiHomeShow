@@ -2,10 +2,14 @@ package com.takattowo.mihomeshow;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ResolveInfo;
 import android.os.Binder;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
@@ -14,9 +18,10 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 // system_server (scope "android"). The framework leaves disabled components out of the launcher's
-// ACTION_MAIN + CATEGORY_LAUNCHER query, so disabled apps never reach the launcher. This adds
-// MATCH_DISABLED_COMPONENTS to that query only when the caller is the launcher. Nothing is suspended,
-// enabled or disabled here.
+// ACTION_MAIN + CATEGORY_LAUNCHER query, so disabled apps never reach the launcher. Before the query:
+// add MATCH_DISABLED_COMPONENTS, only when the caller is the launcher. After it: drop components that
+// are off by manifest default in enabled apps (aliases). Those were the extra icons. Nothing is
+// suspended, enabled or disabled here.
 final class SystemHook {
 
     private static final String TAG = "MiHomeShow";
@@ -33,6 +38,7 @@ final class SystemHook {
 
     private static final ConcurrentHashMap<Integer, Boolean> uidIsLauncher = new ConcurrentHashMap<>();
     private static volatile boolean loggedQuery;
+    private static volatile boolean loggedDrop;
 
     static void install(XC_LoadPackage.LoadPackageParam lpp) {
         ClassLoader cl = lpp.classLoader;
@@ -56,6 +62,11 @@ final class SystemHook {
                     protected void beforeHookedMethod(MethodHookParam param) {
                         addDisabledFlag(param);
                     }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        dropManifestDisabled(param);
+                    }
                 });
                 XposedBridge.log(TAG + ": list hook on " + target[0] + "." + target[1] + " x" + overloads);
             } catch (Throwable t) {
@@ -64,9 +75,10 @@ final class SystemHook {
         }
     }
 
-    private static void addDisabledFlag(XC_MethodHook.MethodHookParam param) {
+    // Index of the flags argument if this is the launcher's ACTION_MAIN + CATEGORY_LAUNCHER query, else -1.
+    private static int launcherFlagsIndex(Object[] args) {
         Intent intent = null;
-        for (Object a : param.args) {
+        for (Object a : args) {
             if (a instanceof Intent) {
                 intent = (Intent) a;
                 break;
@@ -74,21 +86,26 @@ final class SystemHook {
         }
         if (intent == null || !Intent.ACTION_MAIN.equals(intent.getAction())
                 || !intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
-            return;
+            return -1;
         }
 
         // Flags is the first long argument. The caller uid is the framework's explicit uid argument.
         int flagsAt = -1;
         boolean fromLauncher = false;
-        for (int i = 0; i < param.args.length; i++) {
-            Object a = param.args[i];
+        for (int i = 0; i < args.length; i++) {
+            Object a = args[i];
             if (a instanceof Long && flagsAt < 0) {
                 flagsAt = i;
             } else if (a instanceof Integer && (Integer) a >= FIRST_APP_UID && isLauncher((Integer) a)) {
                 fromLauncher = true;
             }
         }
-        if (flagsAt < 0 || !fromLauncher) return;
+        return fromLauncher ? flagsAt : -1;
+    }
+
+    private static void addDisabledFlag(XC_MethodHook.MethodHookParam param) {
+        int flagsAt = launcherFlagsIndex(param.args);
+        if (flagsAt < 0) return;
 
         long flags = (Long) param.args[flagsAt];
         if (!loggedQuery) {
@@ -96,6 +113,32 @@ final class SystemHook {
             XposedBridge.log(TAG + ": launcher list query, flags=0x" + Long.toHexString(flags));
         }
         param.args[flagsAt] = flags | MATCH_DISABLED_COMPONENTS;
+    }
+
+    // The flags were raised before the query, so disabled-by-user apps are listed. The framework also lists
+    // components that are off by manifest default, in every app. Drop those from enabled apps, so every other
+    // app keeps the list it had before. Components of disabled-by-user apps are kept.
+    private static void dropManifestDisabled(XC_MethodHook.MethodHookParam param) {
+        if (launcherFlagsIndex(param.args) < 0 || !(param.getResult() instanceof List)) return;
+
+        List<?> all = (List<?>) param.getResult();
+        List<Object> kept = new ArrayList<>(all.size());
+        for (Object o : all) {
+            if (!(o instanceof ResolveInfo) || keep((ResolveInfo) o)) kept.add(o);
+        }
+        if (kept.size() == all.size()) return;
+
+        if (!loggedDrop) {
+            loggedDrop = true;
+            XposedBridge.log(TAG + ": launcher list dropped " + (all.size() - kept.size()) + " of " + all.size());
+        }
+        param.setResult(kept);
+    }
+
+    // Keep a component that is on by default, or any component of an app that is disabled.
+    private static boolean keep(ResolveInfo ri) {
+        ActivityInfo ai = ri.activityInfo;
+        return ai == null || ai.enabled || ai.applicationInfo == null || !ai.applicationInfo.enabled;
     }
 
     // uid -> package names, cached. Identity is cleared so the lookup is not limited by the caller's visibility.
