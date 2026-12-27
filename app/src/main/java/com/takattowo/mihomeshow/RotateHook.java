@@ -8,11 +8,13 @@ import android.graphics.drawable.Animatable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.ImageView;
@@ -29,6 +31,7 @@ public class RotateHook implements IXposedHookLoadPackage {
     // Hidden window type; SystemUI is allowed to use it and apps cannot suppress it like an overlay.
     private static final int TYPE_NAVIGATION_BAR_PANEL = 2024;
     private static final long TIMEOUT_MS = 6000;
+    private static final long FADE_MS = 150;
     // Corner nearest the user's bottom right, indexed by (proposed - current) rotation.
     private static final int[] CORNERS = {
             Gravity.BOTTOM | Gravity.RIGHT,
@@ -87,8 +90,6 @@ public class RotateHook implements IXposedHookLoadPackage {
     }
 
     private void show(Context ctx, int proposed, int current) {
-        float dp = ctx.getResources().getDisplayMetrics().density;
-
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(0xCC303030);
@@ -106,21 +107,28 @@ public class RotateHook implements IXposedHookLoadPackage {
         view.setBackground(circle);
         view.setContentDescription("Rotate screen");
         view.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             Settings.System.putInt(ctx.getContentResolver(), Settings.System.USER_ROTATION, proposed);
             hide();
         });
 
-        int size = (int) (48 * dp);
+        // Stock size and margin, from SystemUI's resources.
+        int size = dimen(ctx, "floating_rotation_button_diameter");
+        int margin = Math.max(dimen(ctx, "floating_rotation_button_min_margin"),
+                dimen(ctx, "rounded_corner_content_padding"));
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(size, size,
                 TYPE_NAVIGATION_BAR_PANEL,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = CORNERS[(proposed - current + 4) % 4];
-        lp.x = (int) (24 * dp);
-        lp.y = (int) (24 * dp);
+        lp.x = margin;
+        lp.y = margin;
+        if (Build.VERSION.SDK_INT >= 30) lp.setFitInsetsTypes(0);
         lp.setTitle("MiHomeShowRotate");
 
+        view.setAlpha(0f);
         ctx.getSystemService(WindowManager.class).addView(view, lp);
+        view.animate().alpha(1f).setDuration(FADE_MS);
         button = view;
         ((Animatable) icon).start();
         main.postDelayed(hide, TIMEOUT_MS);
@@ -129,7 +137,15 @@ public class RotateHook implements IXposedHookLoadPackage {
     private void hide() {
         main.removeCallbacks(hide);
         if (button == null) return;
-        button.getContext().getSystemService(WindowManager.class).removeView(button);
+        View old = button;
         button = null;
+        old.setClickable(false);
+        old.animate().alpha(0f).setDuration(FADE_MS).withEndAction(
+                () -> old.getContext().getSystemService(WindowManager.class).removeView(old));
+    }
+
+    private static int dimen(Context ctx, String name) {
+        return ctx.getResources().getDimensionPixelSize(
+                ctx.getResources().getIdentifier(name, "dimen", ctx.getPackageName()));
     }
 }
