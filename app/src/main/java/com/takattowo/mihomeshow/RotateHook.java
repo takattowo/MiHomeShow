@@ -36,7 +36,8 @@ public class RotateHook implements IXposedHookLoadPackage {
             Gravity.TOP | Gravity.RIGHT,
     };
 
-    private final Handler main = new Handler(Looper.getMainLooper());
+    // Not created at construction: modules load before the process has a main looper.
+    private Handler main;
     private final Runnable hide = this::hide;
     private View button;
 
@@ -52,6 +53,7 @@ public class RotateHook implements IXposedHookLoadPackage {
                     int n = param.args.length;
                     int rotation = (Integer) param.args[n - 2];
                     boolean valid = (Boolean) param.args[n - 1];
+                    if (main == null) main = new Handler(Looper.getMainLooper());
                     main.post(() -> onProposal(rotation, valid));
                 }
             }).size();
