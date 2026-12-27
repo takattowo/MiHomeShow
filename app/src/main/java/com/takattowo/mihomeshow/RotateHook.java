@@ -3,8 +3,9 @@ package com.takattowo.mihomeshow;
 import android.app.AndroidAppHelper;
 import android.content.ContentResolver;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.Animatable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
@@ -14,7 +15,7 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.TextView;
+import android.widget.ImageView;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -92,11 +93,16 @@ public class RotateHook implements IXposedHookLoadPackage {
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(0xCC303030);
 
-        TextView view = new TextView(ctx);
-        view.setText("\u27F3");
-        view.setTextSize(24);
-        view.setTextColor(Color.WHITE);
-        view.setGravity(Gravity.CENTER);
+        // SystemUI's own animated icon, picked the way its RotationButtonController does.
+        String name = "ic_sysbar_rotate_button_"
+                + (proposed == (current + 1) % 4 ? "cw" : "ccw")
+                + "_start_" + (current % 2 == 0 ? "0" : "90");
+        Drawable icon = ctx.getDrawable(
+                ctx.getResources().getIdentifier(name, "drawable", ctx.getPackageName()));
+
+        ImageView view = new ImageView(ctx);
+        view.setImageDrawable(icon);
+        view.setScaleType(ImageView.ScaleType.CENTER);
         view.setBackground(circle);
         view.setContentDescription("Rotate screen");
         view.setOnClickListener(v -> {
@@ -116,6 +122,7 @@ public class RotateHook implements IXposedHookLoadPackage {
 
         ctx.getSystemService(WindowManager.class).addView(view, lp);
         button = view;
+        ((Animatable) icon).start();
         main.postDelayed(hide, TIMEOUT_MS);
     }
 
